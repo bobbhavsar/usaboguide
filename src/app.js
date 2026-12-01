@@ -82,6 +82,7 @@ const DEFAULT_STATE = {
   lastStudyDate: null,
   completedModules: [],
   quizScores: {},
+  quizQuestionXp: {},
   activeView: 'track',
   activeModuleId: 'cell-1-kinetics',
   activeQuizId: null,
@@ -91,6 +92,7 @@ const DEFAULT_STATE = {
   checkpointResults: {},
   selfExplanations: {},
   flashcardProgress: {},
+  flashcardXp: {},
   whatIfCompleted: {},
   reviewLog: {}
 };
@@ -159,8 +161,14 @@ function loadState() {
     if (saved) {
       const parsed = JSON.parse(saved);
       userState = { ...DEFAULT_STATE, ...parsed };
-      ['quizScores', 'stepProgress', 'checkpointResults', 'selfExplanations', 'flashcardProgress', 'whatIfCompleted', 'reviewLog']
+      ['quizScores', 'quizQuestionXp', 'stepProgress', 'checkpointResults', 'selfExplanations', 'flashcardProgress', 'flashcardXp', 'whatIfCompleted', 'reviewLog']
         .forEach(key => { userState[key] = { ...(parsed[key] || {}) }; });
+      // A corrupted or stale save must not poison the XP counter behind the rank maths.
+      const savedXp = Number(userState.xp);
+      userState.xp = Number.isFinite(savedXp) ? Math.max(0, Math.floor(savedXp)) : 0;
+      const savedStreak = Number(userState.streak);
+      userState.streak = Number.isFinite(savedStreak) && savedStreak >= 1 ? Math.floor(savedStreak) : 1;
+      if (!Array.isArray(userState.completedModules)) userState.completedModules = [];
     }
   } catch (e) {
     console.error("Failed to load user state", e);
@@ -289,9 +297,9 @@ function navigate(view, extra = {}) {
   saveState();
   renderNavigation();
   renderCurrentView();
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    window.__stopGentleScroll?.();
-  }
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+  window.__stopGentleScroll?.();
+}
 
 function renderNavigation() {
   const xpEl = document.getElementById('user-xp');
@@ -585,6 +593,7 @@ function renderDuolingoLessonView(container, moduleId, stepIdx) {
     : null;
 
   const stepKey = `${mod.id}:${stepIdx}`;
+  const checkpointSolved = !!(userState.checkpointResults[stepKey] && userState.checkpointResults[stepKey].solved);
   const hasInteractiveModel = INTERACTIVE_MODEL_IDS.has(mod.id);
   const stepHint = buildStepHint(mod, section, stepTrap, flashcards);
   const keyTerms = extractKeyTerms(section.content);
@@ -607,9 +616,10 @@ function renderDuolingoLessonView(container, moduleId, stepIdx) {
           <button id="toggle-view-mode-btn" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-slate-200 border border-slate-800 transition">
             📖 Full Text
           </button>
-          <span class="text-xs font-mono font-bold text-amber-400 bg-slate-900 border border-slate-800 px-2.5 py-1 rounded-xl">
-            ⚡ +25 XP
-          </span>
+          ${checkpoint ? `
+          <span class="text-xs font-mono font-bold ${checkpointSolved ? 'text-emerald-400' : 'text-amber-400'} bg-slate-900 border border-slate-800 px-2.5 py-1 rounded-xl" title="${checkpointSolved ? 'Checkpoint already solved — XP is only paid once' : 'Answer the checkpoint correctly to earn 25 XP'}">
+            ${checkpointSolved ? '✓ 25 XP earned' : '⚡ +25 XP'}
+          </span>` : ''}
         </div>
       </div>
 
@@ -911,10 +921,15 @@ function renderDuolingoLessonView(container, moduleId, stepIdx) {
         feedback.classList.add('anim-type-reveal');
         icon.textContent = '▼';
         opt.classList.add('border-violet-500/40');
-        userState.xp += 5;
-        saveState();
-        renderNavigation();
-        showXpFloat(5, opt);
+        // Each perturbation pays once, wherever it is opened.
+        const rewardKey = `${mod.id}:${opt.getAttribute('data-whatif-idx')}`;
+        if (!userState.whatIfCompleted[rewardKey]) {
+          userState.whatIfCompleted[rewardKey] = true;
+          userState.xp += 5;
+          saveState();
+          renderNavigation();
+          showXpFloat(5, opt);
+        }
       } else {
         feedback.classList.add('hidden');
         icon.textContent = '▶';
@@ -932,7 +947,7 @@ function renderDuolingoLessonView(container, moduleId, stepIdx) {
       const rec = userState.flashcardProgress[`${mod.id}:${newIdx}`];
       // Keep the last rating message until this card has a schedule of its own.
       if (status && rec) status.textContent = `Card ${newIdx + 1}: ${reviewLabel(rec)}`;
-    });
+    }, mod.id);
 
     const rateCard = (known) => {
       const rec = reviewFlashcard(`${mod.id}:${currentFcIdx}`, known);
@@ -1115,7 +1130,7 @@ function renderLessonFigure(moduleId, stepIndex) {
       <figcaption class="px-4 py-3 space-y-1.5 border-t border-slate-800">
         <p class="text-[12px] leading-relaxed text-slate-300">${fig.caption}</p>
         <p class="text-[10px] tracking-wide text-slate-500">
-          <a href="${fig.page}" target="_blank" rel="noopener" class="underline decoration-dotted underline-offset-2 hover:\\text-amber-400">${fig.credit}</a>
+          <a href="${fig.page}" target="_blank" rel="noopener" class="underline decoration-dotted underline-offset-2 hover:text-amber-400">${fig.credit}</a>
           <span class="mx-1.5">·</span>
           <a href="${fig.article}" target="_blank" rel="noopener" class="hover:text-amber-400">source</a>
         </p>
@@ -1170,7 +1185,7 @@ function renderFlashcardDeck(flashcards, idx) {
   `;
 }
 
-function setupFlashcardInteractions(container, flashcards, currentIdx, setIdx) {
+function setupFlashcardInteractions(container, flashcards, currentIdx, setIdx, deckId = '') {
   function bindFlip() {
     const fc = document.getElementById('active-flashcard');
     if (fc) {
@@ -1213,9 +1228,15 @@ function setupFlashcardInteractions(container, flashcards, currentIdx, setIdx) {
     nextBtn.addEventListener('click', () => {
       if (currentIdx < flashcards.length - 1) {
         updateDeck(++currentIdx);
-        userState.xp += 3;
-        saveState();
-        renderNavigation();
+        // One payment per card, so cycling back and forth cannot farm XP.
+        const cardKey = `${deckId}:${currentIdx}`;
+        if (deckId && !userState.flashcardXp[cardKey]) {
+          userState.flashcardXp[cardKey] = true;
+          userState.xp += 3;
+          saveState();
+          renderNavigation();
+          showXpFloat(3, nextBtn);
+        }
       }
     });
   }
@@ -1223,7 +1244,8 @@ function setupFlashcardInteractions(container, flashcards, currentIdx, setIdx) {
 
 // ===================== LESSON CELEBRATION =====================
 function renderLessonCelebration(container, mod) {
-  if (!userState.completedModules.includes(mod.id)) {
+  const justCompleted = !userState.completedModules.includes(mod.id);
+  if (justCompleted) {
     userState.completedModules.push(mod.id);
     userState.xp += mod.xp;
     recordStudyActivity();
@@ -1249,7 +1271,7 @@ function renderLessonCelebration(container, mod) {
 
       <div class="grid grid-cols-3 gap-3 max-w-md mx-auto">
         <div class="p-4 rounded-2xl bg-slate-900 border border-slate-800 text-center anim-fade-up" style="animation-delay: 0.1s">
-          <span class="block text-2xl font-black text-amber-400">+${mod.xp} XP</span>
+          <span class="block text-2xl font-black text-amber-400">${justCompleted ? `+${mod.xp} XP` : '✓ Earned'}</span>
           <span class="text-[11px] text-slate-400 font-bold uppercase">Experience</span>
         </div>
         <div class="p-4 rounded-2xl bg-slate-900 border border-slate-800 text-center anim-fade-up" style="animation-delay: 0.2s">
@@ -1332,7 +1354,11 @@ function recallDueCount(moduleId) {
 
 function gradeRecallCard(cardKey, gradeId) {
   const grade = RECALL_GRADES.find(g => g.id === gradeId) || RECALL_GRADES[2];
+  const now = Date.now();
   const rec = userState.flashcardProgress[cardKey] || { box: 0, reps: 0, lapses: 0, due: 0 };
+  // Only a card that has come due counts as a review. Re-grading the same card
+  // on demand must not top up the XP counter or the review log.
+  const dueForReview = !rec.due || rec.due <= now;
   rec.reps += 1;
   if (gradeId === 'again') {
     rec.box = 0;
@@ -1340,12 +1366,14 @@ function gradeRecallCard(cardKey, gradeId) {
   } else {
     rec.box = Math.min(Math.max(rec.box, grade.box), SRS_INTERVALS_MIN.length - 1);
   }
-  rec.due = Date.now() + grade.minutes * 60000;
+  rec.due = now + grade.minutes * 60000;
   rec.last = dayKey();
   userState.flashcardProgress[cardKey] = rec;
-  const today = dayKey();
-  userState.reviewLog[today] = (userState.reviewLog[today] || 0) + 1;
-  userState.xp += 2;
+  if (dueForReview) {
+    const today = dayKey();
+    userState.reviewLog[today] = (userState.reviewLog[today] || 0) + 1;
+    userState.xp += 2;
+  }
   recordStudyActivity();
   saveState();
   renderNavigation();
@@ -1522,10 +1550,19 @@ function openReviewSession(container, cards, label) {
     const grade = RECALL_GRADES.find(g => g.hint === e.key);
     if (grade) { e.preventDefault(); assign(grade.id); }
   };
+
+  // A session can be left through the nav bar rather than the Exit button, so
+  // drop any handler a previous session left behind before adding this one.
+  const detachKeys = () => {
+    document.removeEventListener('keydown', keyHandler);
+    if (window.__recallKeyHandler === keyHandler) window.__recallKeyHandler = null;
+  };
+  if (window.__recallKeyHandler) document.removeEventListener('keydown', window.__recallKeyHandler);
+  window.__recallKeyHandler = keyHandler;
   document.addEventListener('keydown', keyHandler);
 
   function finish() {
-    document.removeEventListener('keydown', keyHandler);
+    detachKeys();
     const reviewed = counts.again + counts.hard + counts.good + counts.easy;
     container.innerHTML = `
       <div class="max-w-2xl mx-auto space-y-6 pb-20 anim-fade-up">
@@ -1601,7 +1638,7 @@ function openReviewSession(container, cards, label) {
       </div>`;
 
     document.getElementById('recall-exit-btn').addEventListener('click', () => {
-      document.removeEventListener('keydown', keyHandler);
+      detachKeys();
       renderFlashcardsView(container);
     });
     document.getElementById('recall-reveal-btn')?.addEventListener('click', () => { revealed = true; paint(); });
@@ -1656,7 +1693,7 @@ function renderWhatIfLabView(container) {
                 </div>
                 <div class="p-5 space-y-3">
                   ${exp.options.map((opt, oIdx) => `
-                    <div class="whatif-global-option cursor-pointer rounded-2xl border border-slate-700/80 hover:border-violet-500/40 bg-slate-950/60 overflow-hidden transition-all option-hover-glow" data-global-whatif="${modId}-${oIdx}">
+                    <div class="whatif-global-option cursor-pointer rounded-2xl border border-slate-700/80 hover:border-violet-500/40 bg-slate-950/60 overflow-hidden transition-all option-hover-glow" data-global-whatif="${modId}:${oIdx}">
                       <div class="p-4 flex items-center gap-3">
                         <span class="w-7 h-7 shrink-0 rounded-lg bg-violet-500/20 text-violet-300 flex items-center justify-center text-xs font-black">${oIdx + 1}</span>
                         <div class="flex-1">
@@ -1693,6 +1730,14 @@ function renderWhatIfLabView(container) {
         feedback.classList.remove('hidden');
         icon.textContent = '▼';
         opt.classList.add('border-violet-500/40');
+        const rewardKey = opt.getAttribute('data-global-whatif');
+        if (rewardKey && !userState.whatIfCompleted[rewardKey]) {
+          userState.whatIfCompleted[rewardKey] = true;
+          userState.xp += 5;
+          saveState();
+          renderNavigation();
+          showXpFloat(5, opt);
+        }
       } else {
         feedback.classList.add('hidden');
         icon.textContent = '▶';
@@ -2911,16 +2956,30 @@ function renderQuizView(container, quizId) {
   let selectedOption = null;
   let isAnswered = false;
   let lastGain = 0;
+  let lastAlreadyEarned = false;
   const answers = [];
 
   // Keep a running score so the readiness meter and the summary use real data.
+  // Only a finished attempt counts, and a later retake never erases a better
+  // result: starting a unit test again must not clear an earlier pass.
   const syncQuizScore = () => {
-    userState.quizScores[quiz.id] = {
-      correct: answers.filter(a => a === true).length,
-      total: quiz.questions.length,
-      answered: answers.filter(a => typeof a === 'boolean').length,
-      lastAttempt: dayKey()
-    };
+    const total = quiz.questions.length;
+    const answered = answers.filter(a => typeof a === 'boolean').length;
+    if (answered < total) return;
+    const correct = answers.filter(a => a === true).length;
+    const prev = userState.quizScores[quiz.id];
+    if (prev && prev.total === total && correct / total < prev.correct / prev.total) {
+      prev.lastAttempt = dayKey();
+      prev.attempts = (prev.attempts || 1) + 1;
+    } else {
+      userState.quizScores[quiz.id] = {
+        correct,
+        total,
+        answered,
+        lastAttempt: dayKey(),
+        attempts: prev ? (prev.attempts || 1) + 1 : 1
+      };
+    }
     saveState();
   };
 
@@ -2998,7 +3057,7 @@ function renderQuizView(container, quizId) {
               </div>
 
               <div class="flex flex-wrap justify-between items-center gap-2 pt-2">
-                <span class="text-xs font-mono ${lastGain > 0 ? 'text-emerald-400' : 'text-slate-500'}">${lastGain > 0 ? `+${lastGain} XP earned` : 'No XP this attempt — read the reasoning, then retry.'}</span>
+                <span class="text-xs font-mono ${lastGain > 0 ? 'text-emerald-400' : 'text-slate-500'}">${lastGain > 0 ? `+${lastGain} XP earned` : lastAlreadyEarned ? '✓ Correct — XP for this question is already earned' : 'No XP this attempt — read the reasoning, then retry.'}</span>
                 <div class="flex items-center gap-2">
                   ${selectedOption !== q.correctIndex ? `
                   <button id="retry-q-btn" class="px-4 py-2.5 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 transition">
@@ -3054,12 +3113,18 @@ function renderQuizView(container, quizId) {
           isAnswered = true;
           const isCorrect = selectedOption === quiz.questions[currentQIdx].correctIndex;
           answers[currentQIdx] = isCorrect;
-          lastGain = isCorrect ? 50 : 0;
-          if (isCorrect) {
-            userState.xp += 50;
+          // A question pays once. Retakes and retries still update the score.
+          const questionKey = `${quiz.id}:${currentQIdx}`;
+          const alreadyPaid = !!userState.quizQuestionXp[questionKey];
+          lastGain = isCorrect && !alreadyPaid ? 50 : 0;
+          lastAlreadyEarned = isCorrect && alreadyPaid;
+          if (lastGain > 0) {
+            userState.quizQuestionXp[questionKey] = true;
+            userState.xp += lastGain;
             recordStudyActivity();
             saveState();
             renderNavigation();
+            showXpFloat(lastGain, submitBtn);
           }
           syncQuizScore();
           renderQuestion();
@@ -3072,6 +3137,8 @@ function renderQuizView(container, quizId) {
           currentQIdx++;
           selectedOption = null;
           isAnswered = false;
+          lastGain = 0;
+          lastAlreadyEarned = false;
           renderQuestion();
         });
       }
@@ -3083,6 +3150,7 @@ function renderQuizView(container, quizId) {
           isAnswered = false;
           selectedOption = null;
           lastGain = 0;
+          lastAlreadyEarned = false;
           syncQuizScore();
           renderQuestion();
         });

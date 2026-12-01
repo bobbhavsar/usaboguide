@@ -19,7 +19,11 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) => {
       return Promise.all(
-        keys.map((key) => caches.delete(key))
+        // Drop stale versions of this app's cache only. Deleting every cache
+        // (including the current one) also wiped the offline fallback it keeps.
+        keys
+          .filter((key) => key.startsWith('bioapex-cache-') && key !== CACHE_NAME)
+          .map((key) => caches.delete(key))
       );
     }).then(() => self.clients.claim())
   );

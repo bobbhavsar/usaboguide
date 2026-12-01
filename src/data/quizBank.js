@@ -145,7 +145,7 @@ Oxygen evolution is observed to peak on Flash 3, and then on Flash 7, 11, and 15
     id: "quiz-animal-wiggers",
     moduleId: "animal-2-cardio",
     title: "USABO Finalist Challenge: Hemodynamics, PV Loops & Starling Fluid Flux",
-    subtitle: "Cardiac Cycle Events, Inotropy/Preload/Afterload, and Capillary Forces",
+    description: "Cardiac Cycle Events, Inotropy/Preload/Afterload, and Capillary Forces",
     questions: [
       {
         id: "q-cardio-1",
