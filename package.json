@@ -1,9 +1,9 @@
 {
-  "name": "meadow-planner",
+  "name": "usabo-mastery-app",
   "version": "1.0.0",
   "type": "module",
-  "description": "Meadow — a calm, all-in-one planner for habits, gym, study, calendar, to-dos, goals, journal, books and money.",
+  "description": "Interactive USABO Finalist (Top 20) & IBO Gold Training Platform",
   "scripts": {
-    "start": "python3 server.py 3456"
+    "start": "python3 -m http.server 3456"
   }
 }

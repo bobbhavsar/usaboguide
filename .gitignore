@@ -6,3 +6,8 @@
 .DS_Store
 Thumbs.db
 node_modules/
+
+# Local Vercel CLI state
+.vercel
+# Local side-by-side checkout of the Meadow planner
+meadow-planner/

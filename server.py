@@ -44,7 +44,7 @@ if __name__ == '__main__':
     socketserver.TCPServer.allow_reuse_address = True
     try:
         with socketserver.TCPServer(("", PORT), RobustHTTPHandler) as httpd:
-            print(f"Meadow Planner listening on http://localhost:{PORT}")
+            print(f"BioApex Robust Server listening on http://localhost:{PORT}")
             httpd.serve_forever()
     except Exception as e:
         print(f"Failed to start on port {PORT}: {e}")
